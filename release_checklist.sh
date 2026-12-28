@@ -33,7 +33,7 @@ check "Distro detection" bash -c 'source utils/privileges.sh; source utils/platf
 check "No hardcoded package manager" bash -c '! grep -q "PACKAGE_MANAGER=\"apt-get\"" install.sh utils/definitions.sh'
 
 # 3. Direct systemctl в прикладній логіці
-check "No direct systemctl in utils/menu/bin outside platform helpers" bash -c '! grep -RIn "systemctl" utils/*.sh menu/*.sh bin/cdss 2>/dev/null | grep -v "platform_matrix.sh" | grep -v "definitions.sh" | grep -v "sudo systemctl"'
+check "No direct systemctl in utils/menu/bin outside platform helpers" bash -c '! grep -RIn "systemctl" utils/*.sh menu/*.sh bin/cdss 2>/dev/null | grep -v "platform_matrix.sh" | grep -v "definitions.sh" | grep -v "sudo systemctl" | grep -v "sudo_or_root systemctl"'
 
 # 4. Platform matrix source
 check "platform_matrix.sh exists" test -f utils/platform_matrix.sh
@@ -96,6 +96,9 @@ check "firewalld keeps SSH open" grep -q -- "--add-service=ssh" utils/platform_m
 # 17. Unit tests
 check "core tests" bash tests/test_core.sh
 check "runtime environment tests" bash tests/test_runtime_environment.sh
+check "audit fixes tests" bash tests/test_audit_fixes.sh
+check "privileges tests" bash tests/test_privileges.sh
+check "simulations (fake host)" bash tests/sim/run.sh
 check "i18n coverage" bash tests/i18n_coverage.sh
 
 # 18. Runtime environment and update pipeline

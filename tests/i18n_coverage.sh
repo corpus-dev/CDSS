@@ -75,6 +75,35 @@ if grep -InE '(^|[^A-Za-z0-9_])trans "[^"]*\$' "${files[@]}" >/tmp/cdss_i18n_par
   fail "parameterized trans() calls still present; use transf()"
 fi
 
+# Placeholder parity: every %s in the UA key must appear in the EN value,
+# and vice versa (otherwise transf leaves a literal %s or drops an argument).
+for key in "${!localization[@]}"; do
+  key_count=$(grep -o '%s' <<< "$key" | wc -l || true)
+  value_count=$(grep -o '%s' <<< "${localization[$key]}" | wc -l || true)
+  if [[ "$key_count" != "$value_count" ]]; then
+    echo "PLACEHOLDER MISMATCH: $key (key has $key_count, value has $value_count)"
+    fail "i18n %s placeholder parity failed"
+  fi
+done
+
+# A comma after the closing quote in an array literal becomes part of the
+# value (bash separates elements by whitespace), so values must not end
+# with a stray comma.
+for key in "${!localization[@]}"; do
+  if [[ "${localization[$key]}" == *, ]]; then
+    echo "TRAILING COMMA IN VALUE: $key -> ${localization[$key]}"
+    fail "i18n value ends with stray comma"
+  fi
+done
+
+# Duplicate keys collapse silently in an associative array literal, so scan
+# the file itself.
+dup_keys=$(grep -oE '^\s*\["[^"]+"\]' "$ROOT_DIR/i18n/en.sh" | sort | uniq -d)
+if [[ -n "$dup_keys" ]]; then
+  echo "DUPLICATE KEYS: $dup_keys"
+  fail "i18n/en.sh has duplicate keys"
+fi
+
 if [[ "$FAIL" -ne 0 ]]; then
   exit 1
 fi
