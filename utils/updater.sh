@@ -51,7 +51,8 @@ check_updates() {
 prepare_for_update() {
   echo -e "${GREEN}$(trans "Перевіряємо наявність оновлень")${NC}"
   ensure_canonical_update_sources || true
-  local raw_base_url="${CDSS_RAW_BASE_URL:-https://raw.githubusercontent.com/corpus-dev/CDSS/main}"
+  local raw_base_url
+  raw_base_url=$(get_cdss_raw_base_url)
   local remote_version
   remote_version=$(curl -s --fail --location --show-error --connect-timeout 10 --max-time 60 "${raw_base_url}/version.txt" 2>/dev/null)
 
@@ -97,7 +98,37 @@ write_version() {
 }
 
 get_cdss_upstream_url() {
+  if [[ -n "${CDSS_GIT_URL:-}" ]]; then
+    echo "$CDSS_GIT_URL"
+    return 0
+  fi
+  # A local origin (file://, path, localhost) is the upstream for local
+  # installs; do not fall back to GitHub and downgrade an unpushed version.
+  if [[ -d "${SCRIPT_DIR}/.git" ]]; then
+    local origin_url
+    origin_url=$(cd "${SCRIPT_DIR}" && sudo_or_root git remote get-url origin 2>/dev/null) || true
+    if is_local_git_url "$origin_url"; then
+      echo "$origin_url"
+      return 0
+    fi
+  fi
   echo "${CDSS_GIT_URL:-https://github.com/corpus-dev/CDSS.git}"
+}
+
+get_cdss_raw_base_url() {
+  if [[ -n "${CDSS_RAW_BASE_URL:-}" ]]; then
+    echo "$CDSS_RAW_BASE_URL"
+    return 0
+  fi
+  local upstream_url
+  upstream_url=$(get_cdss_upstream_url)
+  if is_local_git_url "$upstream_url"; then
+    local local_path="${upstream_url%.git}"
+    local_path="${local_path#file://}"
+    echo "file://${local_path}"
+    return 0
+  fi
+  echo "https://raw.githubusercontent.com/corpus-dev/CDSS/main"
 }
 
 is_local_git_url() {

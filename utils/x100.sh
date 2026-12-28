@@ -263,6 +263,9 @@ set_flat_config_value() {
   done < "$config_file"
   [[ "$found" == 0 ]] && echo "$key=$value" >> "$tmp_file"
   sudo_or_root mv -f "$tmp_file" "$config_file"
+  # mktemp is 600; the calling user must be able to read the config back
+  # (configure_x100 pre-fills fields from it).
+  sudo_or_root chmod 644 "$config_file" 2>/dev/null || true
 }
 
 get_flat_config_value() {
@@ -330,31 +333,35 @@ install_x100() {
       return 1
     fi
 
-    local archive="./x100-for-docker.tar.gz"
-    if ! curl -L --fail --show-error --connect-timeout 10 --max-time 30 "https://github.com/corpus-dev/x100_releases/raw/refs/heads/main/docker/x100-for-docker.tar.gz" -o "$archive"; then
+    # Download to a sudo-owned temp file: $SCRIPT_DIR belongs to cdss,
+    # so a plain user cannot create the archive there.
+    local archive
+    archive=$(sudo_or_root mktemp) || return 1
+    if ! sudo_or_root curl -L --fail --show-error --connect-timeout 10 --max-time 30 "https://github.com/corpus-dev/x100_releases/raw/refs/heads/main/docker/x100-for-docker.tar.gz" -o "$archive"; then
       cdss_dialog "$(trans "Помилка завантаження x100-for-docker.tar.gz")"
+      sudo_or_root rm -f "$archive"
       return 1
     fi
 
     if [[ ! -s "$archive" ]]; then
       cdss_dialog "$(trans "Завантажений файл x100-for-docker.tar.gz порожній")"
-      rm -f "$archive"
+      sudo_or_root rm -f "$archive"
       return 1
     fi
 
-    if ! tar tzf "$archive" >/dev/null 2>&1; then
+    if ! sudo_or_root tar tzf "$archive" >/dev/null 2>&1; then
       cdss_dialog "$(trans "x100-for-docker.tar.gz не пройшов перевірку цілісності")"
-      rm -f "$archive"
+      sudo_or_root rm -f "$archive"
       return 1
     fi
 
-    if ! tar --no-same-owner -xzf "$archive"; then
+    if ! sudo_or_root tar --no-same-owner -xzf "$archive" -C "$SCRIPT_DIR"; then
       cdss_dialog "$(trans "tar xzf x100-for-docker.tar.gz завершився з помилкою")"
-      rm -f "$archive"
+      sudo_or_root rm -f "$archive"
       return 1
     fi
 
-    rm -f "$archive"
+    sudo_or_root rm -f "$archive"
     sudo_or_root chown -R cdss:cdss "$SCRIPT_DIR/x100-for-docker"
 
     if [[ ! -d "$SCRIPT_DIR/x100-for-docker" ]]; then
@@ -406,7 +413,7 @@ install_x100() {
 
     scriptBeforeRunPath=./for-macOS-and-Linux-hosts/custom-script-before-run.bash
 
-    if ! touch "$scriptBeforeRunPath"; then
+    if ! sudo_or_root touch "$scriptBeforeRunPath"; then
       cdss_dialog "$(trans "Не вдалося створити custom-script-before-run.bash")"
       return 1
     fi
@@ -416,7 +423,7 @@ install_x100() {
       echo " "
       echo "cd ./put-your-ovpn-files-here/FreeAndSlowVpn"
       echo "./generate-vpngate.bash"
-    } >> "$scriptBeforeRunPath" || {
+    } | sudo_or_root tee -a "$scriptBeforeRunPath" >/dev/null || {
       cdss_dialog "$(trans "Не вдалося записати дані у custom-script-before-run.bash")"
       return 1
     }

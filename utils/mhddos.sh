@@ -66,22 +66,27 @@ install_mhddos() {
           ;;
         esac
 
+        # sudo-owned temp file: root must be able to write into it even
+        # when the calling user owns /tmp (WSL2 uid mapping blocks root
+        # writes to user-owned files), and the user must be able to read
+        # the ELF magic after download.
         local tmp_bin
-        tmp_bin=$(mktemp) || return 1
+        tmp_bin=$(sudo_or_root mktemp) || return 1
         if ! sudo_or_root curl --fail --show-error --retry 3 --connect-timeout 10 --max-time 120 -Lo "$tmp_bin" "$package"; then
-          rm -f "$tmp_bin"
+          sudo_or_root rm -f "$tmp_bin"
           return 1
         fi
+        sudo_or_root chmod 644 "$tmp_bin" 2>/dev/null || true
         if [[ ! -s "$tmp_bin" ]]; then
-          rm -f "$tmp_bin"
+          sudo_or_root rm -f "$tmp_bin"
           return 1
         fi
         if [[ "$(head -c 4 "$tmp_bin" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')" != "7f454c46" ]]; then
-          rm -f "$tmp_bin"
+          sudo_or_root rm -f "$tmp_bin"
           return 1
         fi
-        sudo_or_root chmod +x "$tmp_bin" || { rm -f "$tmp_bin"; return 1; }
-        sudo_or_root mv -f "$tmp_bin" "$TOOL_DIR/mhddos_proxy_linux" || { rm -f "$tmp_bin"; return 1; }
+        sudo_or_root chmod +x "$tmp_bin" || { sudo_or_root rm -f "$tmp_bin"; return 1; }
+        sudo_or_root mv -f "$tmp_bin" "$TOOL_DIR/mhddos_proxy_linux" || { sudo_or_root rm -f "$tmp_bin"; return 1; }
         sudo_or_root chown cdss:cdss "$TOOL_DIR/mhddos_proxy_linux" 2>/dev/null || true
         sudo_or_root chmod 755 "$TOOL_DIR/mhddos_proxy_linux" 2>/dev/null || true
     }

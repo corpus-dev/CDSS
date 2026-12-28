@@ -75,14 +75,18 @@ create_symlink() {
     regenerate_x100_service_file
   fi
 
-  sudo_or_root rm -f /etc/systemd/system/mhddos.service
-  sudo_or_root rm -f /etc/systemd/system/distress.service
-  sudo_or_root rm -f /etc/systemd/system/x100.service
-
-  sudo_or_root ln -sf "$SCRIPT_DIR"/services/mhddos.service /etc/systemd/system/mhddos.service
-  sudo_or_root ln -sf "$SCRIPT_DIR"/services/distress.service /etc/systemd/system/distress.service
-  sudo_or_root ln -sf "$SCRIPT_DIR"/services/x100.service /etc/systemd/system/x100.service
+  for svc in mhddos distress x100; do
+    if ! sudo_or_root rm -f "/etc/systemd/system/${svc}.service"; then
+      cdss_dialog "$(transf "Не вдалося видалити старий symlink: %s" "/etc/systemd/system/${svc}.service")"
+      return 1
+    fi
+    if ! sudo_or_root ln -sf "$SCRIPT_DIR"/services/"${svc}.service" "/etc/systemd/system/${svc}.service"; then
+      cdss_dialog "$(transf "Не вдалося створити symlink: %s" "/etc/systemd/system/${svc}.service")"
+      return 1
+    fi
+  done
   service_daemon_reload || true
+  return 0
 }
 
 stop_services() {
