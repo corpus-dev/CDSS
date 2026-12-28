@@ -55,13 +55,7 @@ install_fail2ban() {
 }
 
 fail2ban_is_active() {
-  local svc_cmd
-  svc_cmd=$(get_service_is_active_command)
-  if $svc_cmd fail2ban >/dev/null 2>&1; then
-    return 0
-  else
-    return 1
-  fi
+  service_is_active fail2ban
 }
 
 enable_fail2ban() {

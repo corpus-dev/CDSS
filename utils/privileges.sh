@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-trans() {
-  echo "$@"
-}
+if ! declare -F trans >/dev/null 2>&1; then
+  trans() {
+    echo "$@"
+  }
+fi
 
 is_root() {
   [[ "$(id -u)" -eq 0 ]]
@@ -59,6 +61,11 @@ sudo_or_root() {
     "$@"
   else
     logger "CDSS: sudo command: $*" 2>/dev/null || true
+    # Keep the sudo timestamp warm: one password prompt per timeout
+    # window instead of a prompt on every privileged command.
+    if ! has_active_sudo; then
+      sudo -v || return 1
+    fi
     sudo "$@"
   fi
 }

@@ -16,8 +16,10 @@ display_menu() {
     local tmp_output
     tmp_output=$(mktemp)
 
+    # Explicit menu height: `0 0 0` makes dialog cap the visible list at 3
+    # items regardless of terminal size, hiding the rest behind a scrollbar.
     dialog --ascii-lines --clear --stdout --cancel-label "$(trans "Вихід")" --title "$title" \
-      --menu "$(trans "Оберіть опцію:")" 0 0 0 "${dialog_args[@]}" > "$tmp_output" 2>&1
+      --menu "$(trans "Оберіть опцію:")" 0 0 "${#options[@]}" "${dialog_args[@]}" 3>&1 1>"$tmp_output" 2>&3
     local dialog_exit=$?
 
     selection=$(cat "$tmp_output" 2>/dev/null || true)

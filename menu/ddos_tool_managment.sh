@@ -43,6 +43,16 @@ create_symlink() {
   local init_system
   init_system=$(get_init_system)
 
+  if [[ "$init_system" == "openrc" ]]; then
+    if command -v regenerate_mhddos_service_file >/dev/null 2>&1; then
+      regenerate_mhddos_service_file || true
+    fi
+    if command -v regenerate_distress_service_file >/dev/null 2>&1; then
+      regenerate_distress_service_file || true
+    fi
+    return 0
+  fi
+
   if [[ "$init_system" != "systemd" ]]; then
     cdss_dialog "$(transf "Створення symlink працює тільки для systemd. Поточна init-система: %s" "$init_system")"
     return 1
@@ -161,19 +171,22 @@ get_ddoss_status() {
 }
 
 ddos_tool_managment() {
-  local menu_items=("$(trans "Статус атаки")")
-  check_enabled
-  local enabled_tool=$?
-  if [[ "$enabled_tool" == 1 ]]; then
-    menu_items+=("$(trans "Зупинити атаку")")
-  fi
-  menu_items+=("$(trans "Налаштування автозапуску")")
-  if is_not_arm_arch; then
-    menu_items+=("MHDDOS")
-  fi
-  menu_items+=("DISTRESS" "X100" "$(trans "Повернутись назад")")
+  local res
 
   while true; do
+    # Rebuild on every iteration so "Зупинити атаку" follows live state.
+    local menu_items=("$(trans "Статус атаки")")
+    check_enabled
+    local enabled_tool=$?
+    if [[ "$enabled_tool" == 1 ]]; then
+      menu_items+=("$(trans "Зупинити атаку")")
+    fi
+    menu_items+=("$(trans "Налаштування автозапуску")")
+    if is_not_arm_arch; then
+      menu_items+=("MHDDOS")
+    fi
+    menu_items+=("DISTRESS" "X100" "$(trans "Повернутись назад")")
+
     display_menu "$(trans "Управління ддос інструментами")" "${menu_items[@]}"
     res="$CDSS_SELECTION"
 

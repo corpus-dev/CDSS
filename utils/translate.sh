@@ -60,13 +60,25 @@ transf() {
   local template="$1"
   shift
   local text="${localization[$template]:-$template}"
-  local arg
 
-  for arg in "$@"; do
-    if [[ "$text" == *"%s"* ]]; then
-      text="${text/"%s"/$arg}"
-    fi
+  # Split the template on %s once, then rebuild with positional args so an
+  # argument containing %s is never re-substituted.
+  local -a parts=()
+  while [[ "$text" == *"%s"* ]]; do
+    parts+=("${text%%"%s"*}")
+    text="${text#*"%s"}"
   done
+  parts+=("$text")
 
-  echo "$text"
+  local result="${parts[0]}"
+  local i
+  for ((i = 1; i < ${#parts[@]}; i++)); do
+    if (( i - 1 < $# )); then
+      result+="${@: $((i)):1}"
+    else
+      result+="%s"
+    fi
+    result+="${parts[$i]}"
+  done
+  echo "$result"
 }

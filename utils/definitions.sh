@@ -1,156 +1,6 @@
 # shellcheck shell=bash
 set -uo pipefail
 
-get_service_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-service"
-      ;;
-    runit)
-      echo "sv"
-      ;;
-    systemd)
-      echo "systemctl"
-      ;;
-  esac
-}
-
-get_service_enable_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-update add"
-      ;;
-    runit)
-      echo ""
-      ;;
-    systemd)
-      echo "systemctl enable"
-      ;;
-  esac
-}
-
-get_service_disable_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-update del"
-      ;;
-    runit)
-      echo ""
-      ;;
-    systemd)
-      echo "systemctl disable"
-      ;;
-  esac
-}
-
-get_service_stop_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-service"
-      ;;
-    runit)
-      echo "sv stop"
-      ;;
-    systemd)
-      echo "systemctl stop"
-      ;;
-  esac
-}
-
-get_service_start_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-service"
-      ;;
-    runit)
-      echo "sv start"
-      ;;
-    systemd)
-      echo "systemctl start"
-      ;;
-  esac
-}
-
-get_service_is_active_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-service is-active"
-      ;;
-    runit)
-      echo "sv status"
-      ;;
-    systemd)
-      echo "systemctl is-active --quiet"
-      ;;
-  esac
-}
-
-get_service_is_enabled_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-update is-active"
-      ;;
-    runit)
-      echo "sv status"
-      ;;
-    systemd)
-      echo "systemctl is-enabled"
-      ;;
-  esac
-}
-
-get_service_restart_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    openrc)
-      echo "rc-service"
-      ;;
-    runit)
-      echo "sv restart"
-      ;;
-    systemd)
-      echo "systemctl restart"
-      ;;
-  esac
-}
-
-get_service_daemon_reload_command() {
-  local init_system
-  init_system=$(get_init_system)
-
-  case "$init_system" in
-    systemd)
-      echo "systemctl daemon-reload"
-      ;;
-    *)
-      echo ""
-      ;;
-  esac
-}
-
 assert_safe_script_dir() {
   local check_dir="${1:-$SCRIPT_DIR}"
 
@@ -297,12 +147,16 @@ get_config_value() {
   local in_section=0
   local value=""
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "[$section]" ]]; then
       in_section=1
       continue
     fi
     if [[ "$line" == "[/$section]" ]]; then
+      in_section=0
+      continue
+    fi
+    if [[ "$in_section" == 1 && "$line" == "["*"]" ]]; then
       in_section=0
       continue
     fi
@@ -354,13 +208,22 @@ set_config_value() {
   file_owner=$(stat -c '%u:%g' "$config_file" 2>/dev/null || echo "")
   file_mode=$(stat -c '%a' "$config_file" 2>/dev/null || echo "")
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "[$section]" ]]; then
       in_section=1
       echo "$line" >> "$tmp_file"
       continue
     fi
     if [[ "$line" == "[/$section]" ]]; then
+      if [[ "$found" == 0 ]]; then
+        echo "$key=$value" >> "$tmp_file"
+        found=1
+      fi
+      in_section=0
+      echo "$line" >> "$tmp_file"
+      continue
+    fi
+    if [[ "$in_section" == 1 && "$line" == "["*"]" ]]; then
       if [[ "$found" == 0 ]]; then
         echo "$key=$value" >> "$tmp_file"
         found=1
@@ -452,12 +315,32 @@ escape_for_execstart() {
     return 1
   fi
 
-  local escaped=""
-  local i
-  for ((i = 0; i < ${#arg}; i++)); do
-    local char="${arg:$i:1}"
+  # systemd ExecStart: % is a specifier, so double it everywhere.
+  local doubled="${arg//%/%%}"
+  local i char
+  local needs_quotes=0
+  if [[ "$doubled" == -* ]]; then
+    needs_quotes=1
+  fi
+  for ((i = 0; i < ${#doubled}; i++)); do
+    char="${doubled:$i:1}"
     case "$char" in
-      '\'|'"'|'$'|'`'|'!')
+      ' '|$'\t'|'"'|'$'|'`'|'\'|'!'|';'|'&'|'|'|'<'|'>'|'('|')'|'*'|'?'|'~'|'#'|'='|',')
+        needs_quotes=1
+        ;;
+    esac
+  done
+
+  if [[ "$needs_quotes" == 0 ]]; then
+    echo "$doubled"
+    return 0
+  fi
+
+  local escaped=""
+  for ((i = 0; i < ${#doubled}; i++)); do
+    char="${doubled:$i:1}"
+    case "$char" in
+      '"'|'\'|'$'|'`')
         escaped="${escaped}\\${char}"
         ;;
       *)
@@ -465,8 +348,15 @@ escape_for_execstart() {
         ;;
     esac
   done
+  echo "\"${escaped}\""
+}
 
-  echo "$escaped"
+cdss_is_uint() {
+  [[ "$1" =~ ^[0-9]+$ ]]
+}
+
+cdss_in_range() {
+  cdss_is_uint "$1" && (( 10#$1 >= 10#$2 && 10#$1 <= 10#$3 ))
 }
 
 shell_single_quote() {

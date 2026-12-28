@@ -19,6 +19,7 @@ apply_patch() {
   ensure_config_key "$config_file" "distress" "enable-packet-flood" "0"
   ensure_config_key "$config_file" "distress" "source" "cdss"
 
+  ensure_config_key "$config_file" "distress" "use-my-ip" "0"
   local use_my_ip
   use_my_ip=$(get_config_value "$config_file" "distress" "use-my-ip")
   if [[ "$use_my_ip" == "0" ]]; then

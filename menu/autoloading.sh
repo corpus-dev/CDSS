@@ -1,20 +1,15 @@
 # shellcheck shell=bash
 set -uo pipefail
 
-autoload_configuration() {
-  local menu_items=()
-  local mhddos_item_menu
-  local mhddos_scheduler
-  local mhddos_scheduler_stop
-  local distress_item_menu
-  local distress_scheduler
-  local distress_scheduler_stop
-  local x100_item_menu
-  local x100_scheduler
-  local x100_scheduler_stop
-  local res
+# Builds the current autostart menu from live state. Called on every loop
+# iteration so enable/disable and schedule labels never go stale.
+build_autoload_menu_items() {
+  AUTOLOAD_MENU_ITEMS=()
+  local mhddos_item_menu mhddos_scheduler mhddos_scheduler_stop
+  local distress_item_menu distress_scheduler distress_scheduler_stop
+  local x100_item_menu x100_scheduler x100_scheduler_stop
 
-  if mhddos_installed ; then
+  if mhddos_installed; then
     if is_not_arm_arch; then
       if mhddos_enabled; then
         mhddos_item_menu="$(trans "Вимкнути автозапуск MHDDOS")"
@@ -22,27 +17,27 @@ autoload_configuration() {
         mhddos_item_menu="$(trans "Увімкнути автозапуск MHDDOS")"
       fi
       mhddos_scheduler="$(trans "Керування розкладом MHDDOS")"
-      menu_items+=("$mhddos_item_menu" "$mhddos_scheduler")
+      AUTOLOAD_MENU_ITEMS+=("$mhddos_item_menu" "$mhddos_scheduler")
       check_if_mhddos_running_on_schedule
       if [[ $? == 0 ]]; then
         mhddos_scheduler_stop="$(trans "Зупинити запуск MHDDOS за розкладом")"
-        menu_items+=("$mhddos_scheduler_stop")
+        AUTOLOAD_MENU_ITEMS+=("$mhddos_scheduler_stop")
       fi
     fi
   fi
 
-  if distress_installed ; then
+  if distress_installed; then
     if distress_enabled; then
       distress_item_menu="$(trans "Вимкнути автозапуск DISTRESS")"
     else
       distress_item_menu="$(trans "Увімкнути автозапуск DISTRESS")"
     fi
     distress_scheduler="$(trans "Керування розкладом DISTRESS")"
-    menu_items+=("$distress_item_menu" "$distress_scheduler")
+    AUTOLOAD_MENU_ITEMS+=("$distress_item_menu" "$distress_scheduler")
     check_if_distress_running_on_schedule
     if [[ $? == 0 ]]; then
       distress_scheduler_stop="$(trans "Зупинити запуск DISTRESS за розкладом")"
-      menu_items+=("$distress_scheduler_stop")
+      AUTOLOAD_MENU_ITEMS+=("$distress_scheduler_stop")
     fi
   fi
 
@@ -53,24 +48,28 @@ autoload_configuration() {
       x100_item_menu="$(trans "Увімкнути автозапуск X100")"
     fi
     x100_scheduler="$(trans "Керування розкладом X100")"
-    menu_items+=("$x100_item_menu" "$x100_scheduler")
+    AUTOLOAD_MENU_ITEMS+=("$x100_item_menu" "$x100_scheduler")
     check_if_x100_running_on_schedule
     if [[ $? == 0 ]]; then
       x100_scheduler_stop="$(trans "Зупинити запуск X100 за розкладом")"
-      menu_items+=("$x100_scheduler_stop")
+      AUTOLOAD_MENU_ITEMS+=("$x100_scheduler_stop")
     fi
   fi
+}
 
-  if [[ ${#menu_items[@]} -eq 0 ]]; then
-    confirm_dialog "$(trans "ДДОС інструменти не встановлено")"
-    ddos_tool_managment
-    return 0
-  fi
-
-  menu_items+=("$(trans "Повернутись назад")")
+autoload_configuration() {
+  local res
 
   while true; do
-    display_menu "$(trans "Налаштування автозапуску")" "${menu_items[@]}"
+    build_autoload_menu_items
+    if [[ ${#AUTOLOAD_MENU_ITEMS[@]} -eq 0 ]]; then
+      confirm_dialog "$(trans "ДДОС інструменти не встановлено")"
+      ddos_tool_managment
+      return 0
+    fi
+    AUTOLOAD_MENU_ITEMS+=("$(trans "Повернутись назад")")
+
+    display_menu "$(trans "Налаштування автозапуску")" "${AUTOLOAD_MENU_ITEMS[@]}"
     res="$CDSS_SELECTION"
 
     case "$res" in

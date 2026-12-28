@@ -1,6 +1,27 @@
 # shellcheck shell=bash
 set -uo pipefail
 
+# Cron entries source this file directly, so load the helpers the *_run /
+# *_stop functions depend on when bin/cdss has not already done so.
+if [[ -z "${CDSS_RUNTIME_LOADED:-}" ]]; then
+  if [[ -z "${SCRIPT_DIR:-}" || ! -f "$SCRIPT_DIR/utils/privileges.sh" ]]; then
+    export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  fi
+  export TOOL_DIR="${TOOL_DIR:-$SCRIPT_DIR/bin}"
+  export OSARCH="${OSARCH:-$(uname -m)}"
+  export CDSS_RUNTIME_LOADED=1
+  source "$SCRIPT_DIR/utils/privileges.sh"
+  source "$SCRIPT_DIR/utils/platform_matrix.sh"
+  source "$SCRIPT_DIR/utils/translate.sh"
+  source "$SCRIPT_DIR/utils/dialog.sh"
+  source "$SCRIPT_DIR/utils/definitions.sh"
+  source "$SCRIPT_DIR/utils/scheduler.sh"
+  source "$SCRIPT_DIR/utils/runtime_environment.sh"
+  if [[ "${CDSS_LANG:-}" == "en" && -f "$SCRIPT_DIR/i18n/en.sh" ]]; then
+    source "$SCRIPT_DIR/i18n/en.sh"
+  fi
+fi
+
 install_mhddos() {
     local dist_family
     dist_family=$(get_distribution_family)
@@ -16,7 +37,7 @@ install_mhddos() {
 
     cdss_dialog "$(trans "Встановлюємо MHDDOS")"
     install() {
-        cd "$TOOL_DIR" || return 1
+        local package=""
         case "$OSARCH" in
           aarch64*)
             package=https://github.com/corpus-dev/mhddos_proxy/releases/latest/download/mhddos_proxy_linux_arm64
@@ -45,14 +66,24 @@ install_mhddos() {
           ;;
         esac
 
-        sudo_or_root curl -Lo mhddos_proxy_linux "$package"
-        if [[ $? -ne 0 ]]; then
+        local tmp_bin
+        tmp_bin=$(mktemp) || return 1
+        if ! sudo_or_root curl --fail --show-error --retry 3 --connect-timeout 10 --max-time 120 -Lo "$tmp_bin" "$package"; then
+          rm -f "$tmp_bin"
           return 1
         fi
-        if [[ ! -s mhddos_proxy_linux ]]; then
+        if [[ ! -s "$tmp_bin" ]]; then
+          rm -f "$tmp_bin"
           return 1
         fi
-        sudo_or_root chmod +x mhddos_proxy_linux
+        if [[ "$(head -c 4 "$tmp_bin" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')" != "7f454c46" ]]; then
+          rm -f "$tmp_bin"
+          return 1
+        fi
+        sudo_or_root chmod +x "$tmp_bin" || { rm -f "$tmp_bin"; return 1; }
+        sudo_or_root mv -f "$tmp_bin" "$TOOL_DIR/mhddos_proxy_linux" || { rm -f "$tmp_bin"; return 1; }
+        sudo_or_root chown cdss:cdss "$TOOL_DIR/mhddos_proxy_linux" 2>/dev/null || true
+        sudo_or_root chmod 755 "$TOOL_DIR/mhddos_proxy_linux" 2>/dev/null || true
     }
     install 2>&1
     if [[ $? -ne 0 ]];then
@@ -91,7 +122,7 @@ echo -e "${ORANGE}$(trans "Залишіть пустим якщо бажаєте
 
     languages=("ua" "en" "es" "de" "pl" "it")
     if [[ -n "$lang" ]];then
-      while [[ ! "${languages[*]}" =~ "$lang" ]]
+      while [[ ! " ${languages[*]} " == *" $lang "* ]]
       do
         echo "$(trans "Будь ласка введіть правильні значення")"
         read -e -p "$(trans "Мова (ua | en | es | de | pl | it): ")" -i "$(get_mhddos_variable 'lang')" lang
@@ -113,7 +144,7 @@ echo -e "${ORANGE}$(trans "Залишіть пустим якщо бажаєте
 
     read -e -p "$(trans "Відсоткове співвідношення використання власної IP адреси (0-100): ")" -i "$(get_mhddos_variable 'use-my-ip')" use_my_ip
     if [[ -n "$use_my_ip" ]];then
-      while [[ $use_my_ip -lt 0 || $use_my_ip -gt 100 ]]
+      while ! cdss_in_range "$use_my_ip" 0 100
       do
         echo "$(trans "Будь ласка введіть правильні значення")"
         read -e -p "$(trans "Відсоткове співвідношення використання власної IP адреси (0-100): ")" -i "$(get_mhddos_variable 'use-my-ip')" use_my_ip
@@ -157,11 +188,13 @@ read -e -p "$(trans "Threads: ")" -i "$(get_mhddos_variable "threads")" threads
     local init_system
     init_system=$(get_init_system)
     if [[ "$init_system" == "systemd" ]] && service_is_active mhddos; then
+        service_stop mhddos || true
         safe_remove_path "/tmp/_MEI*" || true
-        service_restart mhddos
+        service_start mhddos
     elif [[ "$init_system" == "openrc" ]] && service_is_active mhddos; then
+        service_stop mhddos || true
         safe_remove_path "/tmp/_MEI*" || true
-        service_restart mhddos
+        service_start mhddos
     fi
     confirm_dialog "$(trans "Успішно виконано")"
 }
@@ -175,16 +208,12 @@ write_mhddos_variable() {
   set_config_value "${SCRIPT_DIR}/services/EnvironmentFile" "mhddos" "$1" "$2"
 }
 
-regenerate_mhddos_service_file() {
+build_mhddos_execstart_args() {
   local config_file="${SCRIPT_DIR}/services/EnvironmentFile"
-  local init_system
-  init_system=$(get_init_system)
-
-  local start="${SCRIPT_DIR}/bin/mhddos_proxy_linux"
-
+  CDSS_EXEC_ARGS=("${SCRIPT_DIR}/bin/mhddos_proxy_linux")
   local in_section=0
-  while IFS= read -r line; do
-    local key value
+  local key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "[mhddos]" ]]; then
       in_section=1
       continue
@@ -193,33 +222,46 @@ regenerate_mhddos_service_file() {
       in_section=0
       continue
     fi
-    if [[ "$in_section" == 0 ]]; then
+    if [[ "$in_section" == 0 || "$line" != *"="* ]]; then
       continue
     fi
-    if [[ "$line" == "use-my-ip="* ]]; then
-      value="${line#use-my-ip=}"
-      if [[ "$value" == "0" ]]; then
-        continue
-      fi
-    fi
-    if [[ "$line" == "cron-to-run="* ]] || [[ "$line" == "cron-to-stop="* ]]; then
+    key="${line%%=*}"
+    value="${line#*=}"
+    if [[ "$key" == "use-my-ip" && "$value" == "0" ]]; then
       continue
     fi
-    if [[ "$line" == *"="* ]]; then
-      key="${line%%=*}"
-      value="${line#*=}"
-      if [[ -n "$value" ]]; then
-        local escaped_value
-        escaped_value=$(escape_for_execstart "$value")
-        start="$start --$key $escaped_value"
-      fi
+    if [[ "$key" == "cron-to-run" || "$key" == "cron-to-stop" ]]; then
+      continue
+    fi
+    if [[ -n "$value" ]]; then
+      CDSS_EXEC_ARGS+=("--$key" "$value")
     fi
   done < "$config_file"
+}
+
+regenerate_mhddos_service_file() {
+  local init_system
+  init_system=$(get_init_system)
+  build_mhddos_execstart_args
+
+  if [[ "$init_system" == "openrc" ]]; then
+    generate_openrc_init_script "mhddos" "${CDSS_EXEC_ARGS[0]}"
+    return $?
+  fi
 
   if [[ "$init_system" == "systemd" ]]; then
+    local start="${CDSS_EXEC_ARGS[0]}"
+    local i
+    for ((i = 1; i < ${#CDSS_EXEC_ARGS[@]}; i++)); do
+      if [[ "${CDSS_EXEC_ARGS[$i]}" == --* ]]; then
+        start+=" ${CDSS_EXEC_ARGS[$i]}"
+      else
+        start+=" $(escape_for_execstart "${CDSS_EXEC_ARGS[$i]}")"
+      fi
+    done
     local tmp_svc
     tmp_svc=$(mktemp)
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
       if [[ "$line" == "[Install]" ]] && ! grep -q '^WorkingDirectory=' "$tmp_svc"; then
         echo "WorkingDirectory=${SCRIPT_DIR}" >> "$tmp_svc"
       fi
@@ -231,12 +273,21 @@ regenerate_mhddos_service_file() {
         echo "$line" >> "$tmp_svc"
       fi
     done < "${SCRIPT_DIR}/services/mhddos.service"
-    sudo_or_root mv -f "$tmp_svc" "${SCRIPT_DIR}/services/mhddos.service"
+    if ! sudo_or_root mv -f "$tmp_svc" "${SCRIPT_DIR}/services/mhddos.service"; then
+      rm -f "$tmp_svc"
+      return 1
+    fi
+    sudo_or_root chown cdss:cdss "${SCRIPT_DIR}/services/mhddos.service" 2>/dev/null || true
+    sudo_or_root chmod 644 "${SCRIPT_DIR}/services/mhddos.service" 2>/dev/null || true
     service_daemon_reload
   fi
 }
 
 mhddos_run() {
+  # Stop mhddos first: its live PyInstaller extraction dir lives in
+  # /tmp/_MEI*, and removing it under a running process breaks lazy
+  # imports/DLL loads, looping on Restart=on-failure.
+  service_stop mhddos || true
   safe_remove_path "/tmp/_MEI*" || true
 
   if service_stop distress; then
@@ -256,6 +307,9 @@ mhddos_auto_enable() {
   local init_system
   init_system=$(get_init_system)
 
+  # Generate the init script / symlink first so the unit enable has a
+  # unit to enable.
+  create_symlink || true
   if [[ "$init_system" == "systemd" ]]; then
     service_disable distress
     service_disable x100
@@ -268,7 +322,6 @@ mhddos_auto_enable() {
     cdss_dialog "$(trans "Автозавантаження підтримується тільки на systemd та openrc.")"
     return 1
   fi
-  create_symlink
   confirm_dialog "$(trans "MHDDOS додано до автозавантаження")"
 }
 

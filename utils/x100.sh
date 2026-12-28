@@ -202,7 +202,7 @@ configure_x100() {
     echo -ne "${GREEN}$(trans "Налаштування X100")${NC}\n"
     echo -ne "\n"
     local user_id
-    read -e -p "$(trans "Corpus ID: ")" -i "$(get_x100_variable "itArmyUserId")"  user_id
+    read -e -p "$(trans "Corpus ID: ")" -i "$(get_x100_variable "statisticsUserId")"  user_id
 
     local configPath="$SCRIPT_DIR/x100-for-docker/put-your-ovpn-files-here/x100-config.txt"
     if [[ ! -f "$configPath" ]]; then
@@ -210,7 +210,7 @@ configure_x100() {
         return 1
     fi
 
-    set_config_value "$configPath" "x100config" "itArmyUserId" "$user_id"
+    set_flat_config_value "$configPath" "statisticsUserId" "$user_id"
 
     local scale
     read -e -p "$(trans "Initial Distress Scale (10-40960): ")" -i "$(get_x100_variable "initialDistressScale")"  scale
@@ -221,7 +221,7 @@ configure_x100() {
         read -e -p "$(trans "Initial Distress Scale (10-40960): ")" -i "$(get_x100_variable "initialDistressScale")" scale
       done
     fi
-    set_config_value "$configPath" "x100config" "initialDistressScale" "$scale"
+    set_flat_config_value "$configPath" "initialDistressScale" "$scale"
 
     if [[ -n "$(get_x100_variable "ignoreBundledFreeVpn")" ]];then
       local ignoreBundledFreeVpn
@@ -232,7 +232,7 @@ configure_x100() {
         read -e -p "$(trans "Ignore Bundled Free Vpn (0-1): ")" -i "$(get_x100_variable "ignoreBundledFreeVpn")" ignoreBundledFreeVpn
       done
 
-      set_config_value "$configPath" "x100config" "ignoreBundledFreeVpn" "$ignoreBundledFreeVpn"
+      set_flat_config_value "$configPath" "ignoreBundledFreeVpn" "$ignoreBundledFreeVpn"
     fi
 
     local init_system
@@ -245,13 +245,39 @@ configure_x100() {
     confirm_dialog "$(trans "Успішно виконано")"
 }
 
+# x100-config.txt is flat key=value (no INI sections): replace the first
+# matching line or append, preserving every other line.
+set_flat_config_value() {
+  local config_file="$1" key="$2" value="$3"
+  [[ -f "$config_file" ]] || return 1
+  local tmp_file
+  tmp_file=$(mktemp) || return 1
+  local found=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$found" == 0 && "$line" == "$key="* ]]; then
+      echo "$key=$value" >> "$tmp_file"
+      found=1
+    else
+      echo "$line" >> "$tmp_file"
+    fi
+  done < "$config_file"
+  [[ "$found" == 0 ]] && echo "$key=$value" >> "$tmp_file"
+  sudo_or_root mv -f "$tmp_file" "$config_file"
+}
+
+get_flat_config_value() {
+  local config_file="$1" key="$2"
+  [[ -f "$config_file" ]] || return 1
+  grep -m1 "^${key}=" "$config_file" 2>/dev/null | cut -d= -f2- || true
+}
+
 get_x100_variable() {
   local configPath="$SCRIPT_DIR/x100-for-docker/put-your-ovpn-files-here/x100-config.txt"
   if [[ ! -f "$configPath" ]]; then
     echo ""
     return 1
   fi
-  get_config_value "$configPath" "x100config" "$1"
+  get_flat_config_value "$configPath" "$1"
 }
 
 get_x100_cdss_variable() {
@@ -322,7 +348,7 @@ install_x100() {
       return 1
     fi
 
-    if ! tar xzf "$archive"; then
+    if ! tar --no-same-owner -xzf "$archive"; then
       cdss_dialog "$(trans "tar xzf x100-for-docker.tar.gz завершився з помилкою")"
       rm -f "$archive"
       return 1
@@ -368,12 +394,12 @@ install_x100() {
 
     configPath=./put-your-ovpn-files-here/x100-config.txt
 
-    if ! set_config_value "$configPath" "x100config" "itArmyUserId" "$user_id"; then
-      cdss_dialog "$(trans "Не вдалося записати itArmyUserId у x100-config.txt")"
+    if ! set_flat_config_value "$configPath" "statisticsUserId" "$user_id"; then
+      cdss_dialog "$(trans "Не вдалося записати statisticsUserId у x100-config.txt")"
       return 1
     fi
 
-    if ! set_config_value "$configPath" "x100config" "dockerInteractiveConfiguration" "0"; then
+    if ! set_flat_config_value "$configPath" "dockerInteractiveConfiguration" "0"; then
       cdss_dialog "$(trans "Не вдалося записати dockerInteractiveConfiguration у x100-config.txt")"
       return 1
     fi
@@ -546,6 +572,8 @@ regenerate_x100_service_file() {
   done < "$service_file"
 
   sudo_or_root mv -f "$tmp_svc" "$service_file"
+  sudo_or_root chown cdss:cdss "$service_file" 2>/dev/null || true
+  sudo_or_root chmod 644 "$service_file" 2>/dev/null || true
 }
 
 check_if_x100_running_on_schedule() {

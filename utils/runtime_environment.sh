@@ -29,7 +29,7 @@ service_file_set_directive() {
   local found=0
   local line
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "$directive="* ]]; then
       echo "${directive}=${value}" >> "$tmp_file"
       found=1
@@ -42,7 +42,7 @@ service_file_set_directive() {
     local tmp_file2
     tmp_file2=$(mktemp)
     local inserted=0
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
       if [[ "$line" == "[Install]" && "$inserted" == 0 ]]; then
         echo "${directive}=${value}" >> "$tmp_file2"
         inserted=1
@@ -84,6 +84,7 @@ service_file_set_directive() {
     return 1
   fi
   sudo_or_root chown cdss:cdss "$svc_file" 2>/dev/null || true
+  sudo_or_root chmod 644 "$svc_file" 2>/dev/null || true
   return 0
 }
 
@@ -143,8 +144,7 @@ ensure_module_service_policy() {
   local failed=0
   local module
   local svc_file
-  local expected_rw
-  local current_rw
+  local directive expected current
 
   for module in "${CDSS_SERVICE_MODULES[@]}"; do
     svc_file="${SCRIPT_DIR}/services/${module}.service"
@@ -152,34 +152,34 @@ ensure_module_service_policy() {
       continue
     fi
 
-    expected_rw=$(get_module_readwrite_paths "$module")
-    current_rw=$(grep -m1 '^ReadWritePaths=' "$svc_file" 2>/dev/null | cut -d'=' -f2- || true)
-
-    if [[ "$current_rw" != "$expected_rw" ]]; then
-      if service_file_set_directive "$svc_file" "ReadWritePaths" "$expected_rw"; then
-        needs_reload=1
-        log_cdss_event "service policy: fixed ReadWritePaths in ${module}.service"
-      else
-        failed=1
-      fi
+    # ReadWritePaths first: service_file_set_directive validates the whole
+    # unit, so later fixes only pass once the canonical paths are in place.
+    local -a directives=()
+    directives+=("ReadWritePaths=$(get_module_readwrite_paths "$module")")
+    if [[ "$module" != "x100" ]]; then
+      directives+=("WorkingDirectory=${SCRIPT_DIR}")
     fi
+    directives+=("User=cdss" "NoNewPrivileges=true" "ProtectSystem=strict")
 
-    if [[ "$module" != "x100" ]] && ! grep -q '^WorkingDirectory=' "$svc_file"; then
-      if service_file_set_directive "$svc_file" "WorkingDirectory" "${SCRIPT_DIR}"; then
-        needs_reload=1
-        log_cdss_event "service policy: added WorkingDirectory to ${module}.service"
-      else
-        failed=1
+    for directive in "${directives[@]}"; do
+      expected="${directive#*=}"
+      current=$(grep -m1 "^${directive%%=*}=" "$svc_file" 2>/dev/null | cut -d'=' -f2- || true)
+      if [[ "$current" != "$expected" ]]; then
+        if service_file_set_directive "$svc_file" "${directive%%=*}" "$expected"; then
+          needs_reload=1
+          log_cdss_event "service policy: fixed ${directive%%=*} in ${module}.service"
+        else
+          failed=1
+        fi
       fi
-    fi
+    done
   done
-
-  if [[ "$failed" == 1 ]]; then
-    return 2
-  fi
 
   if [[ "$needs_reload" == 1 ]]; then
     return 0
+  fi
+  if [[ "$failed" == 1 ]]; then
+    return 2
   fi
   return 1
 }
@@ -216,7 +216,7 @@ ensure_runtime_update_environment() {
   fi
   local policy_status=1
   ensure_module_service_policy || policy_status=$?
-  if [[ "$policy_status" == 0 ]]; then
+  if [[ "$policy_status" != "1" ]]; then
     ensure_runtime_service_reload
   fi
   return 0
@@ -239,6 +239,54 @@ regenerate_module_service_files() {
   if [[ -d "${SCRIPT_DIR}/x100-for-docker" ]] && command -v regenerate_x100_service_file >/dev/null 2>&1; then
     regenerate_x100_service_file || true
   fi
+  return 0
+}
+
+# Writes /etc/init.d/<module> from CDSS_EXEC_ARGS (binary first, then raw
+# --key/value pairs) for OpenRC systems, where no systemd unit is used.
+generate_openrc_init_script() {
+  local module="$1"
+  local binary="$2"
+  local initd_dir="${CDSS_INITD_DIR:-/etc/init.d}"
+  local target="${initd_dir}/${module}"
+  local tmp_file
+  tmp_file=$(mktemp) || return 1
+
+  local args_quoted=""
+  local arg
+  local i
+  for ((i = 1; i < ${#CDSS_EXEC_ARGS[@]}; i++)); do
+    args_quoted+=" $(shell_single_quote "${CDSS_EXEC_ARGS[$i]}")"
+  done
+
+  {
+    echo "#!/sbin/runscript"
+    echo "command=$(shell_single_quote "$binary")"
+    echo "pidfile=\"/run/${module}.pid\""
+    echo ""
+    echo "depend() {"
+    echo "  use net"
+    echo "}"
+    echo ""
+    echo "start() {"
+    echo "  ebegin \"Starting ${module}\""
+    echo "  start-stop-daemon --start --background --make-pidfile --pidfile \"\$pidfile\" --user cdss --exec \"\$command\" --${args_quoted}"
+    echo "  eend \$?"
+    echo "}"
+    echo ""
+    echo "stop() {"
+    echo "  ebegin \"Stopping ${module}\""
+    echo "  start-stop-daemon --stop --quiet --pidfile \"\$pidfile\" --user cdss"
+    echo "  eend \$?"
+    echo "}"
+  } > "$tmp_file"
+
+  sudo_or_root mkdir -p "$initd_dir" 2>/dev/null || true
+  if ! sudo_or_root mv -f "$tmp_file" "$target"; then
+    rm -f "$tmp_file"
+    return 1
+  fi
+  sudo_or_root chmod 755 "$target" 2>/dev/null || true
   return 0
 }
 
@@ -295,12 +343,18 @@ repair_runtime() {
   echo -e "${GREEN}$(trans "Ремонт runtime-середовища CDSS")${NC}"
 
   local -A service_state=()
+  local -A unit_before=()
   local module
   for module in "${CDSS_SERVICE_MODULES[@]}"; do
     if service_is_active "$module"; then
       service_state["$module"]="active"
     else
       service_state["$module"]="inactive"
+    fi
+    if [[ -f "${SCRIPT_DIR}/services/${module}.service" ]]; then
+      unit_before["$module"]=$(sha256sum "${SCRIPT_DIR}/services/${module}.service" 2>/dev/null | cut -d' ' -f1)
+    else
+      unit_before["$module"]=""
     fi
   done
 
@@ -332,9 +386,27 @@ repair_runtime() {
 
   ensure_runtime_service_reload
 
+  # Restart only services that were active and whose unit changed or that
+  # are in a failed state; inactive services stay inactive.
   for module in "${CDSS_SERVICE_MODULES[@]}"; do
-    if [[ "${service_state[$module]:-inactive}" == "active" ]]; then
-      service_restart "$module" || failed=1
+    if [[ "${service_state[$module]:-inactive}" != "active" ]]; then
+      continue
+    fi
+    local unit_changed=0
+    local current_hash=""
+    if [[ -f "${SCRIPT_DIR}/services/${module}.service" ]]; then
+      current_hash=$(sha256sum "${SCRIPT_DIR}/services/${module}.service" 2>/dev/null | cut -d' ' -f1)
+    fi
+    if [[ -n "${unit_before[$module]:-}" && "$current_hash" != "${unit_before[$module]}" ]]; then
+      unit_changed=1
+    fi
+    if sudo_or_root systemctl is-failed --quiet "$module" 2>/dev/null; then
+      unit_changed=1
+    fi
+    if [[ "$unit_changed" == 1 ]]; then
+      if ! service_restart "$module" || ! service_is_active "$module"; then
+        failed=1
+      fi
     fi
   done
 

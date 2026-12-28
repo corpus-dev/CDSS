@@ -148,30 +148,33 @@ if [[ "$base_packages" == "unknown" ]]; then
   exit 1
 fi
 
-ensure_cron_installed || true
-ensure_cron_running || true
-
-if ! sudo_or_root "$pkg_manager" update -y; then
+ensure_alpine_community_repo || true
+if ! update_package_index; then
   echo -e "${RED}$(trans "Оновлення індексу пакетів не вдалося. Встановлення зупинено.")${NC}"
   exit 1
 fi
+ensure_cron_installed || true
+ensure_cron_running || true
 for pkg in $base_packages; do
   echo -e "${GREEN}$(transf "Встановлюємо %s" "$pkg")${NC}"
   case "$pkg_manager" in
     apt-get)
-      sudo_or_root apt-get install -y "$pkg"
+      sudo_or_root apt-get install -y "$pkg" || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
       ;;
     dnf|yum)
-      sudo_or_root "$pkg_manager" install -y "$pkg"
+      sudo_or_root "$pkg_manager" install -y "$pkg" || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
       ;;
     pacman)
-      sudo_or_root pacman -Sy "$pkg" --noconfirm
+      sudo_or_root pacman -Sy "$pkg" --noconfirm || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
       ;;
     xbps-install)
-      sudo_or_root xbps-install -S "$pkg"
+      sudo_or_root xbps-install -S "$pkg" || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
       ;;
     emerge)
-      sudo_or_root "$pkg_manager" -n "$pkg"
+      sudo_or_root "$pkg_manager" -n "$pkg" || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
+      ;;
+    apk)
+      sudo_or_root apk add "$pkg" || { echo -e "${RED}$(transf "Не вдалося встановити %s" "$pkg")${NC}"; exit 1; }
       ;;
     *)
       echo -e "${RED}$(transf "Невідомий пакет менеджер: %s" "$pkg_manager")${NC}"
@@ -186,6 +189,7 @@ if [[ -d "$WORKING_DIR" ]] && [[ "$(ls -A "$WORKING_DIR")" ]]; then
   source "${WORKING_DIR}/utils/updater.sh"
   source "${WORKING_DIR}/utils/translate.sh"
   install_update_status=0
+  backup_module_settings || true
   if update_cdss; then
     merge_environment_file || true
     if [[ -f "${WORKING_DIR}/utils/definitions.sh" ]]; then
@@ -198,10 +202,14 @@ if [[ -d "$WORKING_DIR" ]] && [[ "$(ls -A "$WORKING_DIR")" ]]; then
   else
     echo -e "${ORANGE}$(trans "Звичайне оновлення не вдалося. Запускаємо bootstrap-синхронізацію...")${NC}"
     if [[ -d "${WORKING_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
-      git -C "$WORKING_DIR" fetch "${CDSS_GIT_URL:-https://github.com/corpus-dev/CDSS.git}" main
-      git -C "$WORKING_DIR" reset --hard FETCH_HEAD
-      sudo_or_root chown -R cdss:cdss "$WORKING_DIR" 2>/dev/null || true
-      install_update_status=0
+      if sudo_or_root git -C "$WORKING_DIR" fetch "${CDSS_GIT_URL:-https://github.com/corpus-dev/CDSS.git}" main \
+         && sudo_or_root git -C "$WORKING_DIR" reset --hard FETCH_HEAD; then
+        sudo_or_root chown -R cdss:cdss "$WORKING_DIR" 2>/dev/null || true
+        merge_environment_file || true
+        install_update_status=0
+      else
+        install_update_status=1
+      fi
     else
       install_update_status=1
     fi

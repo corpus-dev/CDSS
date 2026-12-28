@@ -59,6 +59,9 @@ get_distribution_family() {
     gentoo)
       echo "gentoo"
       ;;
+    alpine)
+      echo "alpine"
+      ;;
     *)
       if echo "$dist_like" | grep -q "debian"; then
         echo "debian"
@@ -109,7 +112,7 @@ get_normalized_arch() {
     aarch64)
       echo "arm64"
       ;;
-    armv6|armv7|armv8|armhf|arm32)
+    armv6*|armv7*|armv8*|armhf|arm32)
       echo "arm32"
       ;;
     *)
@@ -198,7 +201,15 @@ get_package_manager() {
       echo "dnf"
       ;;
     centos)
-      echo "yum"
+      local centos_name=""
+      if [[ -r /etc/os-release ]]; then
+        centos_name="$(. /etc/os-release && echo "${NAME:-}")"
+      fi
+      if echo "$centos_name" | grep -qi "stream"; then
+        echo "dnf"
+      else
+        echo "yum"
+      fi
       ;;
     arch|manjaro)
       echo "pacman"
@@ -255,10 +266,49 @@ get_base_packages_for_distribution() {
     gentoo)
       echo "dialog git curl sudo"
       ;;
+    alpine)
+      echo "dialog git curl sudo"
+      ;;
     *)
       echo "unknown"
       return 1
       ;;
+  esac
+}
+
+# Alpine keeps sudo/cronie in the community repository; make sure the
+# community line is present before installing packages.
+ensure_alpine_community_repo() {
+  if [[ "$(get_package_manager)" != "apk" ]]; then
+    return 0
+  fi
+  if [[ -r /etc/apk/repositories ]] && grep -q '/community' /etc/apk/repositories; then
+    return 0
+  fi
+  local branch
+  branch=$(awk -F/ '$5 ~ /^v[0-9]/ {print $5; exit}' /etc/apk/repositories 2>/dev/null || true)
+  if [[ -z "$branch" ]]; then
+    branch="edge"
+  fi
+  printf 'https://dl-cdn.alpinelinux.org/alpine/%s/community\n' "$branch" \
+    | sudo_or_root tee -a /etc/apk/repositories >/dev/null 2>&1 || true
+  return 0
+}
+
+# Refreshes the package index using the syntax of the detected manager
+# (pacman/emerge/apk have no `update` subcommand).
+update_package_index() {
+  local pkg_manager
+  pkg_manager=$(get_package_manager)
+  case "$pkg_manager" in
+    apt-get) sudo_or_root apt-get update ;;
+    dnf) sudo_or_root dnf makecache ;;
+    yum) sudo_or_root yum makecache ;;
+    pacman) sudo_or_root pacman -Sy ;;
+    xbps-install) sudo_or_root xbps-install -S ;;
+    apk) sudo_or_root apk update ;;
+    emerge) sudo_or_root emerge --sync ;;
+    *) return 1 ;;
   esac
 }
 
@@ -281,7 +331,13 @@ get_cron_package_name() {
       echo "cronie"
       ;;
     void)
-      echo "busybox-cron"
+      echo "cronie"
+      ;;
+    alpine)
+      echo "cronie"
+      ;;
+    gentoo)
+      echo "cronie"
       ;;
     *)
       echo "unknown"
@@ -308,10 +364,16 @@ get_cron_service_name() {
       ;;
     void)
       if [[ "$init_system" == "runit" ]]; then
-        echo "busybox-cron"
+        echo "cronie"
       else
         echo "crond"
       fi
+      ;;
+    alpine)
+      echo "cronie"
+      ;;
+    gentoo)
+      echo "cronie"
       ;;
     *)
       echo "unknown"
@@ -385,6 +447,13 @@ ensure_cron_installed() {
       xbps-install)
         sudo_or_root xbps-install -S "$cron_pkg"
         ;;
+      apk)
+        # Alpine ships the OpenRC init script in a separate subpackage.
+        sudo_or_root apk add "$cron_pkg" cronie-openrc
+        ;;
+      emerge)
+        sudo_or_root emerge "$cron_pkg"
+        ;;
       *)
         return 1
         ;;
@@ -436,6 +505,9 @@ get_firewall_backend() {
     void)
       echo "ufw"
       ;;
+    gentoo|alpine)
+      echo "ufw"
+      ;;
     *)
       echo "unknown"
       return 1
@@ -467,6 +539,12 @@ install_firewall_backend() {
           ;;
         xbps-install)
           sudo_or_root xbps-install -S ufw
+          ;;
+        apk)
+          sudo_or_root apk add ufw
+          ;;
+        emerge)
+          sudo_or_root emerge ufw
           ;;
         *)
           return 1
@@ -532,7 +610,7 @@ get_platform_support_level() {
 
   local os_name=""
   if [[ -r /etc/os-release ]]; then
-    os_name="$(. /etc/os-release && echo "$NAME")"
+    os_name="$(. /etc/os-release && echo "${NAME:-}")"
     os_name=$(echo "$os_name" | tr '[:upper:]' '[:lower:]')
   fi
 
@@ -595,9 +673,6 @@ tool_supports_platform() {
       if [[ "$arch" == "386" ]]; then
         return 1
       fi
-      if [[ "$init_system" == "runit" ]]; then
-        return 1
-      fi
       return 0
       ;;
     x100)
@@ -627,9 +702,9 @@ get_supported_distributions() {
 }
 
 get_partial_support_distributions() {
-  echo "centos void"
+  echo "centos void alpine"
 }
 
 get_unsupported_distributions() {
-  echo "gentoo"
+  echo "gentoo opensuse nixos"
 }

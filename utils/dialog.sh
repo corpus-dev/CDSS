@@ -2,7 +2,7 @@
 set -uo pipefail
 
 cdss_dialog() {
-  if [[ -t 2 ]]; then
+  if command -v dialog >/dev/null 2>&1 && [[ -t 2 ]]; then
     dialog --ascii-lines --title "Execution Message" --infobox "$1" 10 40
   else
     echo -e "$1"
@@ -10,7 +10,7 @@ cdss_dialog() {
 }
 
 confirm_dialog() {
-  if [[ -t 2 ]]; then
+  if command -v dialog >/dev/null 2>&1 && [[ -t 2 ]]; then
     dialog --ascii-lines --title "Execution Message" --infobox "$1" 10 40
     sleep 2
   else

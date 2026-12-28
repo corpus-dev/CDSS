@@ -36,16 +36,15 @@ write_env_value() {
 check_updates() {
   local deployment_version
   deployment_version=$(read_env_value "CDSS_DEPLOYMENT_VERSION")
-  if [[ -z "$deployment_version" ]]; then
+  if [[ ! "$deployment_version" =~ ^[0-9]+$ ]]; then
     prepare_for_update
-  else
-    local timestamp
-    timestamp=$(date +%s)
-    local diff=$((timestamp - deployment_version))
-    local five_minutes=300
-    if [[ $diff -gt $five_minutes ]]; then
-      prepare_for_update
-    fi
+    return $?
+  fi
+  local timestamp
+  timestamp=$(date +%s)
+  local diff=$((timestamp - 10#$deployment_version))
+  if [[ $diff -lt 0 || $diff -gt 300 ]]; then
+    prepare_for_update
   fi
 }
 
@@ -204,12 +203,14 @@ merge_environment_file() {
   if [[ ! -f "$env_file" ]]; then
     if sudo_or_root cp "$backup_file" "$env_file"; then
       sudo_or_root chmod 644 "$env_file" 2>/dev/null || true
+      sudo_or_root chown cdss:cdss "$env_file" 2>/dev/null || true
+      return 0
     fi
-    return 0
+    return 1
   fi
 
   local -A old_values=()
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "["*"]" ]]; then
       name="${line#[}"
       name="${name%]}"
@@ -233,7 +234,11 @@ merge_environment_file() {
 
   local section
   local sk
-  for sk in "${!old_values[@]}"; do
+  local -a sorted_keys=()
+  if [[ ${#old_values[@]} -gt 0 ]]; then
+    mapfile -t sorted_keys < <(printf '%s\n' "${!old_values[@]}" | sort)
+  fi
+  for sk in "${sorted_keys[@]}"; do
     section="${sk%%/*}"
     key="${sk#*/}"
     set_config_value "$env_file" "$section" "$key" "${old_values[$sk]}" || true
@@ -272,7 +277,7 @@ force_sync_cdss() {
   fi
 
   sudo_or_root mkdir -p "$backup_dir" 2>/dev/null || true
-  (cd "${SCRIPT_DIR}" && sudo_or_root git diff 2>/dev/null) | sudo_or_root tee "$backup_dir/tracked.diff" >/dev/null 2>&1 || true
+  (cd "${SCRIPT_DIR}" && sudo_or_root git diff HEAD 2>/dev/null) | sudo_or_root tee "$backup_dir/tracked.diff" >/dev/null 2>&1 || true
   (cd "${SCRIPT_DIR}" && sudo_or_root git ls-files --others --exclude-standard 2>/dev/null) | sudo_or_root tee "$backup_dir/untracked.txt" >/dev/null 2>&1 || true
   echo "$old_commit" | sudo_or_root tee "$backup_dir/commit" >/dev/null 2>&1 || true
   sudo_or_root chown cdss:cdss "$backup_dir" 2>/dev/null || true

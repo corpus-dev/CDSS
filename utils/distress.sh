@@ -1,6 +1,27 @@
 # shellcheck shell=bash
 set -uo pipefail
 
+# Cron entries source this file directly, so load the helpers the *_run /
+# *_stop functions depend on when bin/cdss has not already done so.
+if [[ -z "${CDSS_RUNTIME_LOADED:-}" ]]; then
+  if [[ -z "${SCRIPT_DIR:-}" || ! -f "$SCRIPT_DIR/utils/privileges.sh" ]]; then
+    export SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  fi
+  export TOOL_DIR="${TOOL_DIR:-$SCRIPT_DIR/bin}"
+  export OSARCH="${OSARCH:-$(uname -m)}"
+  export CDSS_RUNTIME_LOADED=1
+  source "$SCRIPT_DIR/utils/privileges.sh"
+  source "$SCRIPT_DIR/utils/platform_matrix.sh"
+  source "$SCRIPT_DIR/utils/translate.sh"
+  source "$SCRIPT_DIR/utils/dialog.sh"
+  source "$SCRIPT_DIR/utils/definitions.sh"
+  source "$SCRIPT_DIR/utils/scheduler.sh"
+  source "$SCRIPT_DIR/utils/runtime_environment.sh"
+  if [[ "${CDSS_LANG:-}" == "en" && -f "$SCRIPT_DIR/i18n/en.sh" ]]; then
+    source "$SCRIPT_DIR/i18n/en.sh"
+  fi
+fi
+
 install_distress() {
     local dist_family
     dist_family=$(get_distribution_family)
@@ -17,8 +38,7 @@ install_distress() {
     cdss_dialog "$(trans "Встановлюємо DISTRESS")"
 
     install() {
-        cd "$TOOL_DIR" || return 1
-        package=''
+        local package=''
         case "$arch" in
           amd64)
             package=https://github.com/corpus-dev/distress_releases/releases/latest/download/distress_x86_64-unknown-linux-musl
@@ -39,14 +59,24 @@ install_distress() {
           ;;
         esac
 
-        sudo_or_root curl -Lo distress "$package"
-        if [[ $? -ne 0 ]]; then
+        local tmp_bin
+        tmp_bin=$(mktemp) || return 1
+        if ! sudo_or_root curl --fail --show-error --retry 3 --connect-timeout 10 --max-time 120 -Lo "$tmp_bin" "$package"; then
+          rm -f "$tmp_bin"
           return 1
         fi
-        if [[ ! -s distress ]]; then
+        if [[ ! -s "$tmp_bin" ]]; then
+          rm -f "$tmp_bin"
           return 1
         fi
-        sudo_or_root chmod +x distress
+        if [[ "$(head -c 4 "$tmp_bin" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')" != "7f454c46" ]]; then
+          rm -f "$tmp_bin"
+          return 1
+        fi
+        sudo_or_root chmod +x "$tmp_bin" || { rm -f "$tmp_bin"; return 1; }
+        sudo_or_root mv -f "$tmp_bin" "$TOOL_DIR/distress" || { rm -f "$tmp_bin"; return 1; }
+        sudo_or_root chown cdss:cdss "$TOOL_DIR/distress" 2>/dev/null || true
+        sudo_or_root chmod 755 "$TOOL_DIR/distress" 2>/dev/null || true
     }
     install 2>&1
     if [[ $? -ne 0 ]]; then
@@ -85,7 +115,7 @@ echo -e "${ORANGE}$(trans "Залишіть пустим якщо бажаєте
     read -e -p "$(trans "Відсоткове співвідношення використання власної IP адреси (0-100): ")" -i "$(get_distress_variable 'use-my-ip')" use_my_ip
 
     if [[ -n "$use_my_ip" ]]; then
-      while [[ $use_my_ip -lt 0 || $use_my_ip -gt 100 ]]
+      while ! cdss_in_range "$use_my_ip" 0 100
       do
         echo "$(trans "Будь ласка введіть правильні значення")"
         read -e -p "$(trans "Відсоткове співвідношення використання власної IP адреси (0-100): ")" -i "$(get_distress_variable 'use-my-ip')" use_my_ip
@@ -135,7 +165,7 @@ if [[ -z "$packageSize" ]];then
 
         read -e -p "$(trans "Розмір UDP пакунку (576-1420): ")" -i "$packageSize" udp_packet_size
         if [[ -n "$udp_packet_size" ]];then
-          while [[ "$udp_packet_size" -lt 576 || "$udp_packet_size" -gt 1420 ]]
+          while ! cdss_in_range "$udp_packet_size" 576 1420
           do
             echo "$(trans "Будь ласка введіть правильні значення")"
             read -e -p "$(trans "Розмір UDP пакунку (576-1420): ")" -i "$packageSize" udp_packet_size
@@ -151,7 +181,7 @@ if [[ -z "$connCount" ]];then
 
         read -e -p "$(trans "Кількість пакетів (1-100): ")" -i $connCount direct_udp_mixed_flood_packets_per_conn
         if [[ -n "$direct_udp_mixed_flood_packets_per_conn" ]];then
-while [[ $direct_udp_mixed_flood_packets_per_conn -lt 1 || $direct_udp_mixed_flood_packets_per_conn -gt 100 ]]
+while ! cdss_in_range "$direct_udp_mixed_flood_packets_per_conn" 1 100
           do
             echo "$(trans "Будь ласка введіть правильні значення")"
             read -e -p "$(trans "Кількість пакетів (1-100): ")" -i $connCount direct_udp_mixed_flood_packets_per_conn
@@ -165,7 +195,7 @@ while [[ $direct_udp_mixed_flood_packets_per_conn -lt 1 || $direct_udp_mixed_flo
 
     read -e -p "$(trans "Кількість підключень Tor (0-100): ")"  -i "$(get_distress_variable 'use-tor')" use_tor
     if [[ -n "$use_tor" ]];then
-      while [[ $use_tor -lt 0 || $use_tor -gt 100 ]]
+      while ! cdss_in_range "$use_tor" 0 100
       do
         echo "$(trans "Будь ласка введіть правильні значення")"
         read -e -p "$(trans "Кількість підключень Tor (0-100): ")" -i "$(get_distress_variable 'use-tor')" use_tor
@@ -176,7 +206,7 @@ while [[ $direct_udp_mixed_flood_packets_per_conn -lt 1 || $direct_udp_mixed_flo
 
     read -e -p "$(trans "Кількість створювачів завдань (50-100000): ")"  -i "$(get_distress_variable 'concurrency')" concurrency
     if [[ -n "$concurrency" ]];then
-      while [[ $concurrency -lt 50 || $concurrency -gt 100000 ]]
+      while ! cdss_in_range "$concurrency" 50 100000
       do
         echo "$(trans "Будь ласка введіть правильні значення")"
         read -e -p "$(trans "Кількість створювачів завдань (50-100000): ")" -i "$(get_distress_variable 'concurrency')" concurrency
@@ -195,7 +225,7 @@ while [[ $direct_udp_mixed_flood_packets_per_conn -lt 1 || $direct_udp_mixed_flo
     if [[ -n "$interface" ]];then
     params["interface"]="$interface"
     else
-      params[interface]=" "
+      params["interface"]=""
     fi
 
     for i in "${!params[@]}"; do
@@ -224,17 +254,19 @@ write_distress_variable() {
   set_config_value "${SCRIPT_DIR}/services/EnvironmentFile" "distress" "$1" "$2"
 }
 
-regenerate_distress_service_file() {
+build_distress_execstart_args() {
   local config_file="${SCRIPT_DIR}/services/EnvironmentFile"
-  local init_system
-  init_system=$(get_init_system)
-
-  local start="${SCRIPT_DIR}/bin/distress"
-
+  CDSS_EXEC_ARGS=("${SCRIPT_DIR}/bin/distress")
+  local gate_use_my_ip gate_disable_udp gate_enable_packet gate_enable_icmp gate_use_tor
+  gate_use_my_ip=$(get_distress_variable 'use-my-ip')
+  gate_disable_udp=$(get_distress_variable 'disable-udp-flood')
+  gate_enable_packet=$(get_distress_variable 'enable-packet-flood')
+  gate_enable_icmp=$(get_distress_variable 'enable-icmp-flood')
+  gate_use_tor=$(get_distress_variable 'use-tor')
+  local -A seen=()
   local in_section=0
-  declare -A data
-  while IFS= read -r line; do
-    local key value
+  local key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "[distress]" ]]; then
       in_section=1
       continue
@@ -243,89 +275,103 @@ regenerate_distress_service_file() {
       in_section=0
       continue
     fi
-    if [[ "$in_section" == 0 ]]; then
+    if [[ "$in_section" == 0 || "$line" != *"="* ]]; then
       continue
     fi
-    if [[ "$line" == *"="* ]]; then
-      key="${line%%=*}"
-      value="${line#*=}"
+    key="${line%%=*}"
+    value="${line#*=}"
+    if [[ "$key" == 'cron-to-run' || "$key" == 'cron-to-stop' ]]; then
+      continue
     fi
-
     if [[ "$key" == 'disable-udp-flood' ]]; then
-      if [[ "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+      if [[ "$gate_use_my_ip" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'disable-udp-flood')" == 0 ]]; then
+      if [[ "$gate_disable_udp" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'disable-udp-flood')" == 1 ]]; then
+      if [[ "$gate_disable_udp" == 1 ]]; then
         value=" "
       fi
     fi
-
     if [[ "$key" == 'udp-packet-size' ]]; then
-      if [[ "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+      if [[ "$gate_use_my_ip" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'disable-udp-flood')" == 1 ]]; then
+      if [[ "$gate_disable_udp" == 1 ]]; then
         continue
       fi
     fi
-
     if [[ "$key" == 'direct-udp-mixed-flood-packets-per-conn' ]]; then
-      if [[ "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+      if [[ "$gate_use_my_ip" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'disable-udp-flood')" == 1 ]]; then
+      if [[ "$gate_disable_udp" == 1 ]]; then
         continue
       fi
     fi
-
     if [[ "$key" == 'enable-packet-flood' ]]; then
-      if [[ "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+      if [[ "$gate_use_my_ip" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'enable-packet-flood')" == 0 ]]; then
+      if [[ "$gate_enable_packet" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'enable-packet-flood')" == 1 ]]; then
+      if [[ "$gate_enable_packet" == 1 ]]; then
         value=" "
       fi
     fi
-
     if [[ "$key" == 'enable-icmp-flood' ]]; then
-      if [[ "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+      if [[ "$gate_use_my_ip" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'enable-icmp-flood')" == 0 ]]; then
+      if [[ "$gate_enable_icmp" == 0 ]]; then
         continue
       fi
-      if [[ "$(get_distress_variable 'enable-icmp-flood')" == 1 ]]; then
+      if [[ "$gate_enable_icmp" == 1 ]]; then
         value=" "
       fi
     fi
-
-    if [[ "$key" == 'use-my-ip' && "$(get_distress_variable 'use-my-ip')" == 0 ]]; then
+    if [[ "$key" == 'use-my-ip' && "$gate_use_my_ip" == 0 ]]; then
       continue
     fi
-    if [[ "$key" == 'use-tor' && "$(get_distress_variable 'use-tor')" == 0 ]]; then
+    if [[ "$key" == 'use-tor' && "$gate_use_tor" == 0 ]]; then
       continue
     fi
-
-    if [[ -n "$value" ]]; then
-      local escaped_value
-      escaped_value=$(escape_for_execstart "$value")
-      data["$key"]="$escaped_value"
+    if [[ -n "$value" && -z "${seen[$key]+set}" ]]; then
+      seen["$key"]=1
+      if [[ "$value" == " " ]]; then
+        CDSS_EXEC_ARGS+=("--$key")
+      else
+        CDSS_EXEC_ARGS+=("--$key" "$value")
+      fi
     fi
   done < "$config_file"
-  for key in "${!data[@]}"; do
-    start="$start --$key ${data[$key]}"
-  done
+}
+
+regenerate_distress_service_file() {
+  local init_system
+  init_system=$(get_init_system)
+  build_distress_execstart_args
+
+  if [[ "$init_system" == "openrc" ]]; then
+    generate_openrc_init_script "distress" "${CDSS_EXEC_ARGS[0]}"
+    return $?
+  fi
 
   if [[ "$init_system" == "systemd" ]]; then
+    local start="${CDSS_EXEC_ARGS[0]}"
+    local i
+    for ((i = 1; i < ${#CDSS_EXEC_ARGS[@]}; i++)); do
+      if [[ "${CDSS_EXEC_ARGS[$i]}" == --* ]]; then
+        start+=" ${CDSS_EXEC_ARGS[$i]}"
+      else
+        start+=" $(escape_for_execstart "${CDSS_EXEC_ARGS[$i]}")"
+      fi
+    done
     local tmp_svc
     tmp_svc=$(mktemp)
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
       if [[ "$line" == "[Install]" ]] && ! grep -q '^WorkingDirectory=' "$tmp_svc"; then
         echo "WorkingDirectory=${SCRIPT_DIR}" >> "$tmp_svc"
       fi
@@ -337,7 +383,12 @@ regenerate_distress_service_file() {
         echo "$line" >> "$tmp_svc"
       fi
     done < "${SCRIPT_DIR}/services/distress.service"
-    sudo_or_root mv -f "$tmp_svc" "${SCRIPT_DIR}/services/distress.service"
+    if ! sudo_or_root mv -f "$tmp_svc" "${SCRIPT_DIR}/services/distress.service"; then
+      rm -f "$tmp_svc"
+      return 1
+    fi
+    sudo_or_root chown cdss:cdss "${SCRIPT_DIR}/services/distress.service" 2>/dev/null || true
+    sudo_or_root chmod 644 "${SCRIPT_DIR}/services/distress.service" 2>/dev/null || true
     service_daemon_reload
   fi
 }
@@ -362,6 +413,9 @@ distress_auto_enable() {
   local init_system
   init_system=$(get_init_system)
 
+  # Generate the init script / symlink first so the unit enable has a
+  # unit to enable.
+  create_symlink || true
   if [[ "$init_system" == "systemd" ]]; then
     service_disable mhddos
     service_disable x100
@@ -374,7 +428,6 @@ distress_auto_enable() {
     cdss_dialog "$(trans "Автозавантаження підтримується тільки на systemd та openrc.")"
     return 1
   fi
-  create_symlink
   confirm_dialog "$(trans "DISTRESS додано до автозавантаження")"
 }
 
