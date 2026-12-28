@@ -58,7 +58,7 @@ cdss --auto-install
 cdss --restore
 ```
 
-Зупиняє активні служби, зберігає `EnvironmentFile` з перевіркою SHA256, безпечно видаляє поточну інсталяцію, завантажує актуальний `install.sh`, перевстановлює CDSS і відновлює конфігурацію.
+Зупиняє активні служби, зберігає `EnvironmentFile` (SHA256 інсталятора логується), безпечно видаляє поточну інсталяцію, завантажує актуальний `install.sh`, перевстановлює CDSS і відновлює конфігурацію.
 
 ```bash
 cdss config
@@ -71,6 +71,18 @@ cdss --uninstall
 ```
 
 Зупиняє `mhddos`, `distress`, `x100`, вимикає автозапуск, видаляє всі CDSS-записи з cron, видаляє systemd service-файли, symlink `/usr/local/bin/cdss` і директорію встановлення після перевірки безпечного шляху.
+
+```bash
+cdss --repair-runtime
+```
+
+Перевіряє права runtime-файлів, канонічні `ReadWritePaths` і service-файли всіх модулів, перестворює systemd symlink-и та перезапускає лише ті активні сервіси, чий unit-файл змінився або які перебувають у стані `failed`.
+
+```bash
+cdss --update-only
+```
+
+Виконує лише перевірку оновлень, перевантаження runtime-файлів та ремонт runtime-середовища. Використовується cron-задачею `cdss_update_only` з розкладом `*/5 * * * *`, тому клієнти оновлюються автоматично навіть без запуску меню.
 
 ## Головне Меню
 
@@ -86,7 +98,7 @@ CDSS має чотири основні розділи:
 | Інструмент | Підтримка | Що робить CDSS |
 |---|---|---|
 | MHDDOS | `amd64`, `arm64`; не підтримує `386`, `arm32`, Void/runit | Завантажує `mhddos_proxy_linux`, генерує `mhddos.service`, керує запуском, статусом, автозапуском і cron-розкладом. |
-| DISTRESS | `amd64`, `arm64`, `arm32`; systemd/openrc; не підтримує `386` і runit | Завантажує `distress`, генерує `distress.service`, керує запуском, статусом, автозапуском і cron-розкладом. |
+| DISTRESS | `amd64`, `arm64`, `arm32`; systemd/openrc/runit; не підтримує `386` | Завантажує `distress`, генерує `distress.service`, керує запуском, статусом, автозапуском і cron-розкладом. |
 | X100 | Docker + systemd + `amd64`/`arm64` | Встановлює/перевіряє Docker, завантажує `x100-for-docker.tar.gz`, налаштовує `x100-config.txt`, створює `x100.service`, керує запуском, статусом, автозапуском і cron-розкладом. |
 
 Під час запуску одного інструмента CDSS зупиняє інші активні інструменти, щоб одночасно не працювали кілька служб.
@@ -127,7 +139,7 @@ Systemd-сервіси запускаються від системного ко
 
 Розділ безпеки встановлює та налаштовує:
 
-- firewall backend із `platform_matrix.sh`: `ufw` для Debian/Arch/Void family, `firewalld` для RHEL family;
+- firewall backend із `platform_matrix.sh`: `ufw` для Debian/Arch/Void/Gentoo/Alpine family, `firewalld` для RHEL family;
 - Fail2ban із конфігом `/etc/fail2ban/jail.d/cdss-ssh.conf`;
 - правила firewall з deny incoming, allow outgoing і дозволом SSH-порту `22`.
 
@@ -147,13 +159,14 @@ Systemd-сервіси запускаються від системного ко
 | Manjaro | arch | systemd | Fully supported | |
 | CentOS | rhel | systemd | Partial support | CentOS Stream визначається як full, інші CentOS - partial. |
 | Void Linux | void | runit | Partial support | Обмеження для сервісів і автозапуску. |
+| Alpine Linux | alpine | OpenRC | Partial support | `cronie`, `sudo` та `ufw` беруться з community-репозиторію. |
 | Gentoo | gentoo | varies | Unsupported | Інсталяція зупиняється. |
 
-Архітектури нормалізуються так: `x86_64 -> amd64`, `i386/i686 -> 386`, `aarch64 -> arm64`, `armv6/armv7/armv8/armhf/arm32 -> arm32`.
+Архітектури нормалізуються так: `x86_64 -> amd64`, `i386/i686 -> 386`, `aarch64 -> arm64`, `armv6*/armv7*/armv8*` (у тому числі `armv6l`/`armv7l`/`armv8l`) / `armhf` / `arm32 -> arm32`.
 
 ## Оновлення
 
-CDSS перевіряє `version.txt` у GitHub і зберігає timestamp останньої перевірки в `/etc/environment` як `CDSS_DEPLOYMENT_VERSION`. Якщо минуло більше 5 хвилин, запускається `git pull --all` у директорії встановлення і, для systemd, регенеруються service-файли.
+CDSS перевіряє `version.txt` у GitHub і зберігає timestamp останньої перевірки в `/etc/environment` як `CDSS_DEPLOYMENT_VERSION`. Якщо минуло більше 5 хвилин і версія відрізняється від локальної, виконується контрольований force-sync: `git fetch` з canonical upstream + `git reset --hard FETCH_HEAD` (без `git clean`, тому untracked runtime-файли та X100-каталог не видаляються). Перед оновленням `services/EnvironmentFile` зберігається в backup, після — merge-повертаються користувацькі значення секцій `mhddos`/`distress`/`x100`, а runtime-файли перезавантажуються. При помилці мережі або `fetch` поточна робоча версія залишається недоторканою. Оновлення також запускається cron-задачею `cdss --update-only` кожні 5 хвилин.
 
 ## Перевірка Перед Релізом
 
@@ -183,4 +196,4 @@ bash scripts/check.sh
 На Void Linux з runit підтримка часткова: enable/disable для сервісів недоступні. На Gentoo — повна відсутність підтримки.
 
 ### Cron недоступний
-Якщо cron-пакет не встановлено, автоматичні завдання не працюватимуть. Встановіть cron-пакет вручну: `apt-get install cron`, `dnf install cronie`, тощо.
+Якщо cron-пакет не встановлено, автоматичні завдання не працюватимуть. Встановіть cron-пакет вручну: `apt-get install cron`, `dnf install cronie`, `apk add cronie cronie-openrc`, `emerge cronie`, тощо.

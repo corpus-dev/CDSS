@@ -1,0 +1,22 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  bash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: Syntax, helpers, i18n
+        run: bash scripts/check.sh
+      - name: Release checklist (includes all tests)
+        run: bash release_checklist.sh
+      - name: WSL smoke
+        run: bash smoke_wsl.sh
+      - name: Simulations (fake host)
+        run: bash tests/sim/run.sh

@@ -58,7 +58,7 @@ Automatically installs protection, the firewall backend, DISTRESS, and on suppor
 cdss --restore
 ```
 
-Stops active services, backs up `EnvironmentFile` with SHA256 verification, safely removes the current installation, downloads the current `install.sh`, reinstalls CDSS, and restores the configuration.
+Stops active services, backs up `EnvironmentFile` (installer SHA256 is logged), safely removes the current installation, downloads the current `install.sh`, reinstalls CDSS, and restores the configuration.
 
 ```bash
 cdss config
@@ -71,6 +71,18 @@ cdss --uninstall
 ```
 
 Stops `mhddos`, `distress`, and `x100`, disables autostart, removes all CDSS cron entries, removes systemd service files, removes `/usr/local/bin/cdss`, and deletes the installation directory after safe-path checks.
+
+```bash
+cdss --repair-runtime
+```
+
+Checks runtime-file permissions, canonical `ReadWritePaths`, and service files for all modules, recreates systemd symlinks, and restarts only active services whose unit file changed or that are in a `failed` state.
+
+```bash
+cdss --update-only
+```
+
+Runs only the update check, runtime-file reload, and runtime-environment repair. It is used by the `cdss_update_only` cron job (`*/5 * * * *`), so clients update automatically even without opening the menu.
 
 ## Main Menu
 
@@ -86,7 +98,7 @@ CDSS has four main sections:
 | Tool | Support | What CDSS does |
 |---|---|---|
 | MHDDOS | `amd64`, `arm64`; does not support `386`, `arm32`, Void/runit | Downloads `mhddos_proxy_linux`, generates `mhddos.service`, manages start/stop/status, autostart, and cron schedules. |
-| DISTRESS | `amd64`, `arm64`, `arm32`; systemd/openrc; does not support `386` or runit | Downloads `distress`, generates `distress.service`, manages start/stop/status, autostart, and cron schedules. |
+| DISTRESS | `amd64`, `arm64`, `arm32`; systemd/openrc/runit; does not support `386` | Downloads `distress`, generates `distress.service`, manages start/stop/status, autostart, and cron schedules. |
 | X100 | Docker + systemd + `amd64`/`arm64` | Installs/checks Docker, downloads `x100-for-docker.tar.gz`, configures `x100-config.txt`, creates `x100.service`, manages start/stop/status, autostart, and cron schedules. |
 
 When one tool is started, CDSS stops the other active tools so multiple services are not running at the same time.
@@ -127,7 +139,7 @@ Systemd services run as the dedicated `cdss` system user with `NoNewPrivileges=t
 
 The security section installs and configures:
 
-- firewall backend from `platform_matrix.sh`: `ufw` for Debian/Arch/Void families and `firewalld` for RHEL family;
+- firewall backend from `platform_matrix.sh`: `ufw` for Debian/Arch/Void/Gentoo/Alpine families and `firewalld` for RHEL family;
 - Fail2ban with `/etc/fail2ban/jail.d/cdss-ssh.conf`;
 - firewall rules with deny incoming, allow outgoing, and SSH port `22` allowed.
 
@@ -147,13 +159,14 @@ The security section installs and configures:
 | Manjaro | arch | systemd | Fully supported | |
 | CentOS | rhel | systemd | Partial support | CentOS Stream is detected as full; other CentOS variants are partial. |
 | Void Linux | void | runit | Partial support | Service and autostart limitations. |
+| Alpine Linux | alpine | OpenRC | Partial support | `cronie`, `sudo`, and `ufw` come from the community repository. |
 | Gentoo | gentoo | varies | Unsupported | Installation stops. |
 
-Architecture normalization: `x86_64 -> amd64`, `i386/i686 -> 386`, `aarch64 -> arm64`, `armv6/armv7/armv8/armhf/arm32 -> arm32`.
+Architecture normalization: `x86_64 -> amd64`, `i386/i686 -> 386`, `aarch64 -> arm64`, `armv6*/armv7*/armv8*` (including `armv6l`/`armv7l`/`armv8l`) / `armhf` / `arm32 -> arm32`.
 
 ## Updates
 
-CDSS checks GitHub `version.txt` and stores the last-check timestamp in `/etc/environment` as `CDSS_DEPLOYMENT_VERSION`. If more than 5 minutes have passed, it runs `git pull --all` inside the installation directory and, on systemd, regenerates service files.
+CDSS checks GitHub `version.txt` and stores the last-check timestamp in `/etc/environment` as `CDSS_DEPLOYMENT_VERSION`. If more than 5 minutes have passed and the version differs from the local one, a controlled force-sync runs: `git fetch` from the canonical upstream plus `git reset --hard FETCH_HEAD` (no `git clean`, so untracked runtime files and the X100 directory are preserved). `services/EnvironmentFile` is backed up first, user values for the `mhddos`/`distress`/`x100` sections are merged back afterwards, and runtime files are reloaded. On network or `fetch` errors the current working version is left untouched. Updates also run via the `cdss --update-only` cron job every 5 minutes.
 
 ## Release Check
 
@@ -183,4 +196,4 @@ If root created the directory and subsequent non-root updates lack permissions â
 On Void Linux with runit, support is partial: service enable/disable is unavailable. On Gentoo â€” full unsupported.
 
 ### Cron unavailable
-If the cron package is not installed, automatic jobs will not work. Install the cron package manually: `apt-get install cron`, `dnf install cronie`, etc.
+If the cron package is not installed, automatic jobs will not work. Install the cron package manually: `apt-get install cron`, `dnf install cronie`, `apk add cronie cronie-openrc`, `emerge cronie`, etc.
