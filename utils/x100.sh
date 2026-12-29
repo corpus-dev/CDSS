@@ -147,8 +147,12 @@ initiate_x100() {
        case "$res" in
          "$(trans "Так")" )
            confirm_dialog "$(trans "Встановлюємо Х100")"
-           install_x100
-           confirm_dialog "$(trans "Х100 успішно встановлено")"
+           if install_x100; then
+             confirm_dialog "$(trans "Х100 успішно встановлено")"
+           else
+             ddos_tool_managment
+             return
+           fi
          ;;
          "$(trans "Ні")" )
             ddos_tool_managment
@@ -201,14 +205,21 @@ configure_x100() {
     clear
     echo -ne "${GREEN}$(trans "Налаштування X100")${NC}\n"
     echo -ne "\n"
-    local user_id
-    read -e -p "$(trans "Corpus ID: ")" -i "$(get_x100_variable "statisticsUserId")"  user_id
-
     local configPath="$SCRIPT_DIR/x100-for-docker/put-your-ovpn-files-here/x100-config.txt"
     if [[ ! -f "$configPath" ]]; then
-        confirm_dialog "$(trans "Файл конфігурації x100 не знайдено")"
-        return 1
+        # Partial or lost install: reinstall instead of dead-ending.
+        install_x100 || {
+            confirm_dialog "$(trans "Файл конфігурації x100 не знайдено")"
+            return 1
+        }
+        if [[ ! -f "$configPath" ]]; then
+            confirm_dialog "$(trans "Файл конфігурації x100 не знайдено")"
+            return 1
+        fi
     fi
+
+    local user_id
+    read -e -p "$(trans "Corpus ID: ")" -i "$(get_x100_variable "statisticsUserId")"  user_id
 
     set_flat_config_value "$configPath" "statisticsUserId" "$user_id"
 
@@ -293,7 +304,9 @@ write_x100_cdss_variable() {
 }
 
 x100_installed() {
-  if [[ ! -d "$SCRIPT_DIR/x100-for-docker" ]]; then
+  # A directory alone is not enough: a failed install_x100 can leave
+  # x100-for-docker extracted without x100-config.txt.
+  if [[ ! -f "$SCRIPT_DIR/x100-for-docker/put-your-ovpn-files-here/x100-config.txt" ]]; then
       return 1
   else
       return 0

@@ -941,6 +941,7 @@ scenario_menu_x100_start() {
   write_os_release ubuntu "Ubuntu" debian 22.04
   seed_client
   mkdir -p /opt/cybercorps/x100-for-docker/put-your-ovpn-files-here
+  printf 'statisticsUserId=\n' > /opt/cybercorps/x100-for-docker/put-your-ovpn-files-here/x100-config.txt
   printf 'CDSS_DEPLOYMENT_VERSION=%s\n' "$(date +%s)" > /etc/environment
   dialog_queue "DDOS" "Керування DDOS інструментами" "X100" "Запуск X100" "Повернутись назад" "Повернутись назад" "Повернутись назад"
   if printf 'x' | bash /opt/cybercorps/bin/cdss > "$SIM_ROOT/menu-x100.log" 2>&1; then
@@ -1085,7 +1086,8 @@ scenario_menu_autoload_schedule_x100() {
   export SIM_INIT=systemd SIM_UNAME=x86_64
   write_os_release ubuntu "Ubuntu" debian 22.04
   seed_client
-  mkdir -p /opt/cybercorps/x100-for-docker
+  mkdir -p /opt/cybercorps/x100-for-docker/put-your-ovpn-files-here
+  printf 'statisticsUserId=\n' > /opt/cybercorps/x100-for-docker/put-your-ovpn-files-here/x100-config.txt
   printf 'CDSS_DEPLOYMENT_VERSION=%s\n' "$(date +%s)" > /etc/environment
   dialog_queue "DDOS" "Керування DDOS інструментами" "Налаштування автозапуску" "Увімкнути автозапуск X100" "Керування розкладом X100" "Так" "Вимкнути автозапуск X100" "Повернутись назад" "Повернутись назад" "Повернутись назад"
   if [[ -n "${SIM_DEBUG:-}" ]]; then
