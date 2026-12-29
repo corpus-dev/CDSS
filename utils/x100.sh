@@ -149,10 +149,10 @@ initiate_x100() {
            confirm_dialog "$(trans "Встановлюємо Х100")"
            if install_x100; then
              confirm_dialog "$(trans "Х100 успішно встановлено")"
-           else
-             ddos_tool_managment
-             return
            fi
+           # Fall through to the docker check and the X100 menu even if
+           # install_x100 failed: configure_x100 reinstalls when the
+           # config is missing, and the user should not be bounced back.
          ;;
          "$(trans "Ні")" )
             ddos_tool_managment
@@ -274,8 +274,10 @@ set_flat_config_value() {
   done < "$config_file"
   [[ "$found" == 0 ]] && echo "$key=$value" >> "$tmp_file"
   sudo_or_root mv -f "$tmp_file" "$config_file"
-  # mktemp is 600; the calling user must be able to read the config back
-  # (configure_x100 pre-fills fields from it).
+  # mktemp is 600 and caller-owned; the calling user must be able to read
+  # the config back (configure_x100 pre-fills fields from it), and the
+  # x100 service runs as cdss.
+  sudo_or_root chown cdss:cdss "$config_file" 2>/dev/null || true
   sudo_or_root chmod 644 "$config_file" 2>/dev/null || true
 }
 
@@ -464,7 +466,8 @@ install_x100() {
      echo -ne "${GREEN}$(trans "З повагою, X100 Кіберкорпус TEAM! Слава УКРАЇНІ!")${NC}\n"
 
     echo -e "${ORANGE}$(trans "Нажміть будь яку клавішу щоб продовжити")${NC}"
-    read -s -n 1 key
+    read -s -n 1 key || true
+    return 0
 }
 
 x100_configure_scheduler() {
