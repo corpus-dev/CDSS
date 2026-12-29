@@ -302,12 +302,12 @@ scenario_update_client() {
   export SIM_FIXTURES="$SIM_ROOT/fixtures"
   export CDSS_RAW_BASE_URL="file://$SIM_ROOT/fixtures/raw"
   mkdir -p "$SIM_ROOT/fixtures/raw"
-  printf '2.0.2\n' > "$SIM_ROOT/fixtures/raw/version.txt"
+  printf '2.0.3\n' > "$SIM_ROOT/fixtures/raw/version.txt"
   cp "$SIM_ROOT/fixtures/raw/version.txt" "$SIM_ROOT/fixtures/version.txt"
 
-  # Advance origin to "new" (2.0.2 + upstream new key).
+  # Advance origin to "new" (2.0.3 + upstream new key).
   git clone --quiet "$CDSS_GIT_URL" "$SIM_ROOT/work-new" >/dev/null 2>&1
-  (cd "$SIM_ROOT/work-new" && printf '2.0.2\n' > version.txt \
+  (cd "$SIM_ROOT/work-new" && printf '2.0.3\n' > version.txt \
     && printf '\n[mhddos]\nupstream-new-key=from-upstream\n[/mhddos]\n' >> services/EnvironmentFile \
     && git add -A && git commit -qm new && git push -q origin main)
 
@@ -315,7 +315,7 @@ scenario_update_client() {
   printf 'CDSS_DEPLOYMENT_VERSION=%s\n' "$(( $(date +%s) - 600 ))" > /etc/environment
 
   bash /opt/cybercorps/bin/cdss --update-only > "$SIM_ROOT/update.log" 2>&1
-  assert_eq "2.0.2" "$(cat /opt/cybercorps/version.txt 2>/dev/null)" "client updated to 2.0.2"
+  assert_eq "2.0.3" "$(cat /opt/cybercorps/version.txt 2>/dev/null)" "client updated to 2.0.3"
   check "updated tree matches origin HEAD" bash -c "test \"\$(git -C /opt/cybercorps rev-parse HEAD)\" = \"\$(git -C '$SIM_ROOT/work-new' rev-parse HEAD)\""
   check "custom user-id preserved after merge" grep -q '^user-id=777$' /opt/cybercorps/services/EnvironmentFile
   check "upstream new key present" grep -q '^upstream-new-key=from-upstream$' /opt/cybercorps/services/EnvironmentFile

@@ -138,6 +138,16 @@ install_docker() {
 }
 
 initiate_x100() {
+   # Docker first: install_x100 refuses to run without an active daemon,
+   # so installing it after the prompt left the install gate failing on
+   # every entry and the prompt repeating forever.
+   docker_installed
+   if [[ $? == 1 ]]; then
+      confirm_dialog "$(trans "Встановлюємо докер")"
+      install_docker
+      confirm_dialog "$(trans "Докер успішно встановлено")"
+      add_user_to_docker_group
+   fi
    x100_installed
    if [[ $? == 1 ]]; then
       menu_items=("$(trans "Так")" "$(trans "Ні")")
@@ -150,22 +160,15 @@ initiate_x100() {
            if install_x100; then
              confirm_dialog "$(trans "Х100 успішно встановлено")"
            fi
-           # Fall through to the docker check and the X100 menu even if
-           # install_x100 failed: configure_x100 reinstalls when the
-           # config is missing, and the user should not be bounced back.
+           # Fall through to the X100 menu even if install_x100 failed:
+           # configure_x100 reinstalls when the config is missing, and
+           # the user should not be bounced back.
          ;;
          "$(trans "Ні")" )
             ddos_tool_managment
             return
           ;;
        esac
-   fi
-   docker_installed
-   if [[ $? == 1 ]]; then
-      confirm_dialog "$(trans "Встановлюємо докер")"
-      install_docker
-      confirm_dialog "$(trans "Докер успішно встановлено")"
-      add_user_to_docker_group
    fi
     while true; do
        if service_is_active x100; then
@@ -333,6 +336,9 @@ install_x100() {
       return 1
     fi
 
+    if ! service_is_active docker; then
+      service_start docker || true
+    fi
     if ! service_is_active docker; then
       cdss_dialog "$(trans "Docker не запущено. Запустіть sudo systemctl start docker або sudo service docker start.")${NC}"
       return 1
